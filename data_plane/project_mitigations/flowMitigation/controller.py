@@ -1,3 +1,7 @@
+#este controlador solamente instala las reglas de forwarding estatico y crea el grupo multicast para la inundacion tradicional de paquetes
+#en caso de que la mac destino sea broadcastr
+
+
 #!/usr/bin/env python3
 import argparse
 import os

@@ -1,4 +1,23 @@
 #!/usr/bin/env python3
+# =============================================================================
+# Controlador P4Runtime - DHCP snooping + DAI (plano de datos)
+# =============================================================================
+# Que hace:
+#   Se ejecuta UNA sola vez, al inicio, y termina. Hace tres cosas:
+#     1. Carga el programa P4 compilado en el switch BMv2.
+#     2. Llena la tabla mac_forw: una regla por host, MAC destino -> puerto
+#        (forwarding estatico, igual en todos los escenarios).
+#     3. Crea el grupo multicast 1 con los 4 puertos, que el programa P4 usa
+#        para inundar el broadcast.
+#   Despues de esto, el controlador no interviene: toda la deteccion
+#   (bindings, validacion de ARP y DHCP) ocurre dentro del switch.
+#
+# Este mismo controlador se usa, con otros archivos por defecto, para la
+# tecnica por flujos y para el switch base sin mitigacion.
+#
+# Ejecucion (con el switch ya corriendo):
+#   python3 controller.py
+# =============================================================================
 import argparse
 import os
 import sys
@@ -14,8 +33,12 @@ from p4runtime_lib.error_utils import printGrpcError
 from p4runtime_lib.switch import ShutdownAllSwitchConnections
 
 
+# Instala el forwarding estatico y el grupo multicast del broadcast.
 def writeRules(p4info_helper, sw):
+    # Lista de puertos del grupo multicast (se llena dentro del for)
     replicas=[]
+    # Los 4 hosts de la topologia. La IP solo se usa para el mensaje en pantalla:
+    # en esta tecnica las IPs las asigna el servidor DHCP.
     hosts=[
         {"ip" : "10.0.0.1", "mac" : "00:00:00:00:00:01", "port":1},
         {"ip" : "10.0.0.2", "mac" : "00:00:00:00:00:02", "port":2},
@@ -24,6 +47,8 @@ def writeRules(p4info_helper, sw):
     ]
     for host in hosts:
 
+        # Regla de la tabla mac_forw: si la MAC destino es la del host,
+        # ejecutar la accion forward con su puerto
         table_entry_fw = p4info_helper.buildTableEntry(
             table_name="MyIngress.mac_forw",
             match_fields={
@@ -35,9 +60,14 @@ def writeRules(p4info_helper, sw):
                 }
         )
         sw.WriteTableEntry(table_entry_fw)
-        replicas.append({"egress_port": host["port"], "instance": 1}) 
+        # El puerto del host se agrega al grupo multicast
+        replicas.append({"egress_port": host["port"], "instance": 1})
         print("Reglas instaladas para:", host["ip"])
-    mc_entry = p4info_helper.buildMulticastGroupEntry(1, replicas)                                  
+    # Grupo multicast 1 con los 4 puertos. Cuando el programa P4 pone
+    # mcast_grp = 1, el switch saca una copia del paquete por cada puerto del
+    # grupo (la copia al puerto de entrada se descarta en el egress del P4).
+    # Se crea fuera del for, una sola vez: crearlo dos veces da ALREADY_EXISTS.
+    mc_entry = p4info_helper.buildMulticastGroupEntry(1, replicas)
     sw.WritePREEntry(mc_entry)
 
 def main(p4info_file_path, bmv2_file_path):
@@ -71,6 +101,8 @@ def main(p4info_file_path, bmv2_file_path):
 
 
 if __name__ == '__main__':
+    # Archivos del programa compilado (los genera p4c-bm2-ss en la carpeta build).
+    # Se pueden cambiar con --p4info y --bmv2-json.
     parser = argparse.ArgumentParser(description='CONTROLADOR dhcpsnooping')
     parser.add_argument('--p4info', type=str,
                         default='./build/dhcpsnooping.p4.p4info.txtpb')
